@@ -4,6 +4,7 @@ import { useRoute, type RouteLocationNormalizedLoaded, type RouteLocationRaw } f
 import {
   Activity,
   BarChart3,
+  BookOpen,
   BookPlus,
   Highlighter,
   History,
@@ -20,6 +21,7 @@ import { JOBS_VIEW_PERMISSIONS, Permission, type BrowseCounts, type SidebarSecti
 import { useAuth } from '@/features/auth/composables/useAuth'
 import { usePermissions } from '@/features/auth/composables/usePermissions'
 import { useBookDockSummary } from '@/features/book-dock/composables/useBookDockSummary'
+import { useLibraries } from '@/features/library/composables/useLibraries'
 import { useBrowseCounts } from '@/composables/useBrowseCounts'
 import { useBookRequestVisibility } from '@/features/book-requests/composables/useBookRequestVisibility'
 import { useAppInfo } from '@/features/settings/composables/useAppInfo'
@@ -37,6 +39,7 @@ interface NavContext {
   bookDockTotal: number
   outstandingRequestTotal: number
   outstandingRequestLabel: string
+  bookCount?: number
   browseCounts: BrowseCounts | null
   /** The viewer has magazines; their entry stays away otherwise. */
   hasMagazines?: boolean
@@ -235,6 +238,15 @@ export const SIDEBAR_NAV_REGISTRY: readonly SidebarNavEntry[] = [
     returnsWithWork: true,
   },
   {
+    id: 'all-books',
+    labelKey: 'components.sidebar.allBooks',
+    icon: BookOpen,
+    zone: 'browse',
+    to: { name: 'all-books' },
+    isActive: (route) => route.name === 'all-books',
+    badge: (context) => countBadge(context.bookCount),
+  },
+  {
     id: 'authors',
     labelKey: 'components.sidebar.authors',
     icon: Users,
@@ -310,6 +322,7 @@ export function useSidebarNav(getOutstandingRequestTotal: () => number = () => 0
   const { hasPermission } = usePermissions()
   const { user } = useAuth()
   const { summary: bookDockSummary } = useBookDockSummary()
+  const { libraries } = useLibraries()
   const { counts: browseCounts, hasMagazines } = useBrowseCounts()
   const { showBookRequests } = useBookRequestVisibility()
   const { storyGuides } = useAppInfo()
@@ -353,6 +366,7 @@ export function useSidebarNav(getOutstandingRequestTotal: () => number = () => 0
       bookDockTotal: bookDockSummary.value.total,
       outstandingRequestTotal,
       outstandingRequestLabel: t(outstandingRequestLabelKey, { count: outstandingRequestTotal }),
+      bookCount: libraries.value.reduce((sum, library) => sum + (library.bookCount ?? 0), 0),
       browseCounts: browseCounts.value,
       hasMagazines: hasMagazines.value,
       storyGuidesBuilding: storyGuides.value?.building === true,

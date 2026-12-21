@@ -90,11 +90,21 @@ describe('sidebar nav registry', () => {
       'statistics',
       'reading-history',
       'achievements',
+      'all-books',
       'authors',
       'series',
       'genres',
       'annotations',
     ])
+  })
+
+  it('opens All Books first in Browse and keeps individual library routes distinct', () => {
+    const books = entry('all-books')
+    expect(SIDEBAR_NAV_REGISTRY.find((item) => item.zone === 'browse')).toBe(books)
+    expect(books.to).toEqual({ name: 'all-books' })
+    expect(books.isActive(makeRoute('all-books'))).toBe(true)
+    expect(books.isActive(makeRoute('library', { id: '2' }))).toBe(false)
+    expect(books.badge?.({ ...makeContext(), bookCount: 123 })).toEqual({ value: 123 })
   })
 
   it('places Dashboard, Book Dock, Requests, Tools and Jobs in the primary zone, above the entity sections', () => {

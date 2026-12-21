@@ -13166,6 +13166,7 @@
     },
     "sidebar": {
       "dashboard": "Dashboard",
+      "allBooks": "All Books",
       "authors": "Authors",
       "series": "Series",
       "genres": "Genres",

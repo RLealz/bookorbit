@@ -71,6 +71,7 @@ import { useLibraryUploadEvents } from '@/features/library/composables/useLibrar
 import { useScrollRestoreOnActivate } from '@/features/book/composables/useScrollRestoreOnActivate'
 import { useScanProgress } from '@/features/scanner/composables/useScanProgress'
 import { useViewSort } from '@/features/book/composables/useViewSort'
+import { SHARED_VIEW_SCOPE } from '@/lib/view-scope'
 import { usePageTitle } from '@/composables/usePageTitle'
 import { COVER_ASPECT_RATIO_KEY, DEFAULT_COVER_ASPECT_RATIO } from '@/features/book/lib/cover-aspect-ratio'
 import { useDisplaySettings } from '@/composables/useDisplaySettings'
@@ -96,15 +97,18 @@ const { libraries, loaded: librariesLoaded } = useLibraries()
 const { hasPermission, isDemoRestrictedAccount } = usePermissions()
 
 const libraryId = shallowRef<number | null>(route.params.id ? Number(route.params.id) : null)
+const allBooks = route.name === 'all-books'
+const viewScope = computed(() => (allBooks ? SHARED_VIEW_SCOPE : libraryId.value))
 const currentLibrary = computed(() => libraries.value.find((l) => l.id === libraryId.value))
 const currentCoverAspectRatio = computed(() => currentLibrary.value?.coverAspectRatio ?? DEFAULT_COVER_ASPECT_RATIO)
-const { coverSize, gridGap } = useViewDisplaySettings('library', libraryId, currentCoverAspectRatio)
+const { coverSize, gridGap } = useViewDisplaySettings('library', viewScope, currentCoverAspectRatio)
 const { tableDensity, showJumpRails } = useDisplaySettings()
 
 const libraryNotFound = computed(() => librariesLoaded.value && libraryId.value !== null && !currentLibrary.value)
-const title = computed(() => currentLibrary.value?.name ?? t('views.library.title'))
+const title = computed(() => (allBooks ? t('components.sidebar.allBooks') : (currentLibrary.value?.name ?? t('views.library.title'))))
 const libraryIcon = computed(() => currentLibrary.value?.icon ?? 'BookOpen')
 const pageTitle = computed(() => {
+  if (allBooks) return title.value
   if (currentLibrary.value?.name) return t('views.library.pageTitle', { name: currentLibrary.value.name })
   return libraryId.value === null ? t('views.library.title') : t('views.library.pageTitleWithId', { id: libraryId.value })
 })
@@ -162,9 +166,9 @@ const {
   railGutterReserved,
   releaseRailGutter,
 } = useBookViewWindow({
-  scopeId: libraryId,
-  listEndpoint: (id) => `/api/v1/libraries/${id}/books`,
-  bucketsEndpoint: (id) => `/api/v1/libraries/${id}/books/jump-buckets`,
+  scopeId: viewScope,
+  listEndpoint: (id) => (id === SHARED_VIEW_SCOPE ? '/api/v1/books/query' : `/api/v1/libraries/${id}/books`),
+  bucketsEndpoint: (id) => (id === SHARED_VIEW_SCOPE ? null : `/api/v1/libraries/${id}/books/jump-buckets`),
   viewMode: effectiveViewMode,
   railEnabled: showJumpRails,
   railViewport: mainRef,
@@ -186,8 +190,8 @@ const savedFilter = ref<GroupRule | undefined>(undefined)
 const hasSavedFilter = computed(() => savedFilter.value !== undefined)
 const isFilterSaved = computed(() => filter.value !== undefined && JSON.stringify(filter.value) === JSON.stringify(savedFilter.value))
 
-const { sortModel, isDefaultSort } = useViewSort(sort, 'library', libraryId)
-const { allSavedViews, saveView, renameView, deleteView, duplicateView, toggleFavorite, importViews } = useSavedViews('library', libraryId)
+const { sortModel, isDefaultSort } = useViewSort(sort, 'library', viewScope)
+const { allSavedViews, saveView, renameView, deleteView, duplicateView, toggleFavorite, importViews } = useSavedViews('library', viewScope)
 
 function handleSaveCurrentView(name: string) {
   if (!tableRef.value) return
@@ -370,7 +374,7 @@ const {
 
 const { facets, refresh: refreshFacets } = useLibraryFacets(libraryId, filter, debouncedQuery)
 const formatFacets = computed(() => facets.value?.formats ?? [])
-const filterMatchCount = computed(() => facets.value?.workTotal ?? null)
+const filterMatchCount = computed(() => (allBooks ? workTotal.value : (facets.value?.workTotal ?? null)))
 const filterValueCounts = computed(() => ({ format: Object.fromEntries(formatFacets.value.map((facet) => [facet.format, facet.workCount])) }))
 const chipFormatFacets = computed(() => formatChipFacets(formatFacets.value, selectedFormats.value))
 const showFormatFacets = computed(() => chipFormatFacets.value.length > 1 || selectedFormats.value.length > 0)
@@ -379,7 +383,7 @@ const isNarrowed = computed(() => filterRuleCount.value > 0 || debouncedQuery.va
 
 const canManageLibraries = computed(() => hasPermission('manage_libraries'))
 const canUpload = computed(() => hasPermission('library_upload'))
-const canExport = computed(() => hasPermission('library_download') && !isDemoRestrictedAccount.value)
+const canExport = computed(() => !allBooks && hasPermission('library_download') && !isDemoRestrictedAccount.value)
 const hasPageMenu = computed(() => canExport.value || ((canManageLibraries.value || canUpload.value) && currentLibrary.value !== undefined))
 
 const { sizeBytes, lastScanAt, refresh: refreshHeaderFacts } = useLibraryHeaderFacts(libraryId, canManageLibraries)
@@ -404,7 +408,11 @@ useLibraryContentRefresh({
 
 const { bookCountFacts } = useBookCountFacts()
 const libraryCounts = computed<CountableEntity | undefined>(() =>
-  facets.value ? { bookCount: facets.value.libraryTotal, workCount: facets.value.libraryWorkTotal } : currentLibrary.value,
+  allBooks
+    ? { bookCount: bookTotal.value, workCount: workTotal.value }
+    : facets.value
+      ? { bookCount: facets.value.libraryTotal, workCount: facets.value.libraryWorkTotal }
+      : currentLibrary.value,
 )
 const narrowedCount = computed(() => (isNarrowed.value ? (facets.value?.workTotal ?? null) : null))
 
@@ -945,9 +953,9 @@ defineOptions({ name: 'HomeView' })
                 :view-mode="effectiveViewMode"
                 :cover-size="coverSize"
                 :grid-gap="gridGap"
-                show-jump-rail-toggle
+                :show-jump-rail-toggle="!allBooks"
                 :show-jump-rails="showJumpRails"
-                show-collapse-series
+                :show-collapse-series="!allBooks"
                 :collapse-series="effectiveCollapseEnabled"
                 :collapse-series-locked="selectionMode"
                 @update:cover-size="handleCoverSizeUpdate"
