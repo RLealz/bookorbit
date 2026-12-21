@@ -3,14 +3,22 @@ import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseIntPip
 import type { FastifyReply } from 'fastify';
 
 import { Permission, AuditAction, AuditResource } from '@bookorbit/types';
-import type { BookQuery, BulkRenameProgressEvent, JumpBucketsQuery, LibraryBookFacets, LibraryFileSyncProgressEvent } from '@bookorbit/types';
+import type {
+  LibraryFolderQuery,
+  LibraryFolderItemsQuery,
+  BookQuery,
+  BulkRenameProgressEvent,
+  JumpBucketsQuery,
+  LibraryBookFacets,
+  LibraryFileSyncProgressEvent,
+} from '@bookorbit/types';
 import { KeyReadSafe } from '../../common/decorators/api-key-policy.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RequireLibraryAccess } from '../../common/decorators/require-library-access.decorator';
 import { RequirePermission } from '../../common/decorators/require-permission.decorator';
 import { Auditable } from '../../common/decorators/auditable.decorator';
 import type { RequestUser } from '../../common/types/request-user';
-import { BookQueryPipe, JumpBucketsQueryPipe } from '../book/pipes/book-query.pipe';
+import { LibraryFolderQueryPipe, LibraryFolderItemsPipe, BookQueryPipe, JumpBucketsQueryPipe } from '../book/pipes/book-query.pipe';
 import { BookService } from '../book/book.service';
 import { BulkRenameExecuteDto } from './dto/bulk-rename-execute.dto';
 import { BulkRenamePreviewQueryDto } from './dto/bulk-rename-preview-query.dto';
@@ -76,6 +84,26 @@ export class LibraryController {
   @RequireLibraryAccess('viewer')
   queryBooks(@Param('id', ParseIntPipe) libraryId: number, @Body(BookQueryPipe) query: BookQuery, @CurrentUser() user: RequestUser) {
     return this.bookService.queryForLibrary(user, libraryId, query);
+  }
+
+  @Post(':id/books/folders')
+  @KeyReadSafe()
+  @HttpCode(HttpStatus.OK)
+  @RequireLibraryAccess('viewer')
+  listFolders(@Param('id', ParseIntPipe) id: number, @Body(LibraryFolderQueryPipe) query: LibraryFolderQuery, @CurrentUser() user: RequestUser) {
+    return this.bookService.listFolders(user, id, query);
+  }
+
+  @Post(':id/books/folder-items')
+  @KeyReadSafe()
+  @HttpCode(HttpStatus.OK)
+  @RequireLibraryAccess('viewer')
+  listFolderItems(
+    @Param('id', ParseIntPipe) id: number,
+    @Body(LibraryFolderItemsPipe) query: LibraryFolderItemsQuery,
+    @CurrentUser() user: RequestUser,
+  ) {
+    return this.bookService.listFolderItems(user, id, query);
   }
 
   @Post(':id/books/facets')

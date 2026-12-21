@@ -9,6 +9,8 @@ import type {
   CawpileRating,
   ContentFilterRules,
   CustomMetadataFieldTypeMap,
+  LibraryFoldersPage,
+  LibraryFolderQuery,
   JumpBucketKind,
   JumpBucketsResponse,
   SortField,
@@ -574,6 +576,49 @@ export class BookRepository {
     @Optional() private readonly seriesIdentity?: SeriesIdentityService,
     @Optional() private readonly seriesMemberships?: SeriesMembershipService,
   ) {}
+
+  folderScope(visible: SQL | undefined, rootId: number, root: string, segments: string[]) {
+    // Use the scanner's indexed primary path, including for old rows with a null or stale rel_path.
+    const prefix = [root.replace(/\/+$/, ''), ...segments, ''].join('/');
+    const path = bookFiles.absolutePath;
+    const tail = sql`substr(${path}, char_length(${prefix}::text) + 1)`;
+    const scope = and(visible, eq(books.libraryFolderId, rootId), eq(books.status, 'present'));
+    const primary = and(
+      eq(bookFiles.id, books.primaryFileId),
+      eq(bookFiles.bookId, books.id),
+      eq(bookFiles.libraryFolderId, rootId),
+      eq(bookFiles.role, 'content'),
+      sql`starts_with(${path}, ${prefix})`,
+      sql`${tail} !~ ${'(^|/)([.]{1,2}|)(/|$)|[[:cntrl:]]|\\\\'}`,
+    );
+    const direct = and(scope, sql`exists (select 1 from ${bookFiles} where ${primary} and strpos(${tail}, '/') = 0)`);
+    return { direct, scope, primary, tail };
+  }
+
+  async childFolders(
+    { scope, primary, tail }: ReturnType<BookRepository['folderScope']>,
+    { page, size }: LibraryFolderQuery['pagination'],
+  ): Promise<LibraryFoldersPage> {
+    // Group before sorting or paging. A single primary file contributes once to its immediate child.
+    const result = await this.db.execute<{ items: LibraryFoldersPage['items']; total: number }>(sql`
+      with children as (
+        select split_part(${tail}, '/', 1) as name, count(*)::int as "bookCount"
+        from ${books} join ${bookFiles} on ${primary}
+        left join ${bookMetadata} on ${bookMetadata.bookId} = ${books.id}
+        where ${scope} and strpos(${tail}, '/') > 0
+        group by 1
+      ), paged as (
+        select name, "bookCount" from children
+        order by array(
+          select case when chunk[1] ~ '^[0-9]' then lpad(chunk[1], 255, '0') else lower(chunk[1]) end
+          from regexp_matches(name, '[0-9]+|[^0-9]+', 'g') as chunk
+        ), name collate "C"
+        limit ${size} offset ${page * size}
+      )
+      select (select count(*)::int from children) as total, coalesce(json_agg(paged), '[]'::json) as items from paged
+    `);
+    return { ...result.rows[0]!, page, size };
+  }
 
   private visibleWhere(where: SQL | undefined): SQL {
     return where ? and(where, ne(books.status, 'processing'))! : ne(books.status, 'processing');

@@ -662,6 +662,12 @@ export const routes: RouteRecordRaw[] = [
         meta: { titleRow: true, title: () => t('titles.collections') },
       },
       {
+        path: '/library/:id/folders',
+        name: 'library-folders',
+        component: () => import('@/features/library/views/LibraryFoldersView.vue'),
+        meta: { titleRow: true, title: () => t('views.folderBrowser.folders') },
+      },
+      {
         path: '/library/:id',
         name: 'library',
         component: () => import('@/views/HomeView.vue'),

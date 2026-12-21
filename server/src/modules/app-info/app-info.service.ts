@@ -59,6 +59,7 @@ export class AppInfoService implements OnApplicationBootstrap {
       updateAvailable: this.updateAvailable,
       latestVersion: this.latestVersion,
       maxUploadSizeMb,
+      ...(this.config.get<boolean>('app.libraryFolders') === true ? { libraryFolders: true } : {}),
       features: [...SERVER_FEATURES],
       ...aiInfo,
       readAloud: { workerConfigured: Boolean(this.readAloud.workerUrl && this.readAloud.workerToken) },

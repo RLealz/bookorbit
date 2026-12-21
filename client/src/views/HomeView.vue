@@ -3,7 +3,7 @@ import { computed, defineAsyncComponent, onUnmounted, provide, ref, shallowRef, 
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { formatNumber } from '@/i18n/formatters'
-import { Bookmark, BookmarkCheck, BookOpen, FileSpreadsheet, Pencil, RefreshCw, Telescope, Upload, X } from '@lucide/vue'
+import { Bookmark, BookmarkCheck, BookOpen, FileSpreadsheet, Folder, Pencil, RefreshCw, Telescope, Upload, X } from '@lucide/vue'
 import VirtualBookGrid from '@/features/book/components/VirtualBookGrid.vue'
 import BookListRow from '@/features/book/components/BookListRow.vue'
 import VirtualBookTable from '@/features/book/components/VirtualBookTable.vue'
@@ -65,6 +65,7 @@ import { formatBytes } from '@/lib/formatting'
 import { formatRelativeTimeFromNow } from '@/i18n/formatters'
 import { useEffectiveViewMode } from '@/composables/useEffectiveViewMode'
 import { useViewDisplaySettings } from '@/composables/useViewDisplaySettings'
+import { useLibraryMode } from '@/features/library/composables/useLibraryMode'
 import { useLibraries } from '@/features/library/composables/useLibraries'
 import { useLibraryUploadEvents } from '@/features/library/composables/useLibraryUploadEvents'
 import { useScrollRestoreOnActivate } from '@/features/book/composables/useScrollRestoreOnActivate'
@@ -90,6 +91,7 @@ const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const { viewMode, effectiveViewMode } = useEffectiveViewMode()
+const { rememberMode } = useLibraryMode()
 const { libraries, loaded: librariesLoaded } = useLibraries()
 const { hasPermission, isDemoRestrictedAccount } = usePermissions()
 
@@ -817,6 +819,14 @@ defineOptions({ name: 'HomeView' })
         </template>
 
         <template #actions>
+          <RouterLink
+            v-if="currentLibrary?.folderBrowsing"
+            :class="[outlineButton, 'min-h-11']"
+            :to="{ name: 'library-folders', params: { id: currentLibrary.id } }"
+            @click="rememberMode(currentLibrary.id, 'folders')"
+          >
+            <Folder :size="16" aria-hidden="true" />{{ t('views.folderBrowser.folders') }}
+          </RouterLink>
           <BrowseScanButton v-if="canManageLibraries && currentLibrary" class="hidden md:inline-flex" :library="currentLibrary" />
           <button v-if="canUpload && currentLibrary" type="button" :class="cn(outlineButton, 'hidden md:inline-flex')" @click="openUpload">
             <Upload :size="14" class="text-muted-foreground" aria-hidden="true" />

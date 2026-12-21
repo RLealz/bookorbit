@@ -1,0 +1,7 @@
+# HomeHQ Library
+
+This is a modified version of BookOrbit and is not an official BookOrbit release.
+
+Modified 21 December 2026 from v3.13.0. The web client adds folder navigation, a per-reader view preference, and distinct branding. The server groups indexed primary files within a single read-only, file-based library root and applies the reader’s access rules. Enable it with BOOKORBIT_LIBRARY_FOLDERS=true. No migration is required.
+
+Build the client and server using the included Dockerfile's builder stages. Place a complete source archive of the running revision at /app/public/homehq-source.tar.gz for the source link in Legal notices. Preserve LICENSE, NOTICE and ADDITIONAL_TERMS.md.

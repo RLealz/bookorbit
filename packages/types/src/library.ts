@@ -39,6 +39,7 @@ export interface LibraryFolder {
 }
 
 export interface Library {
+  folderBrowsing?: boolean;
   id: number;
   accessLevel?: AccessLevel | null;
   name: string;

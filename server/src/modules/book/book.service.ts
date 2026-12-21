@@ -82,6 +82,9 @@ import type {
   BookMetadataLockField,
   BookDeletionAuditMeta,
   BookQuery,
+  LibraryFolderQuery,
+  LibraryFolderItemsQuery,
+  LibraryFoldersPage,
   BookWriteAndRenameResult,
   BooksPage,
   CustomMetadataFieldTypeMap,
@@ -1259,6 +1262,42 @@ export class BookService {
     if (!isBookQueryOffsetWithinLimit(page * size)) {
       throw new BadRequestException(`pagination window is too deep; page * size must be <= ${MAX_BOOK_QUERY_OFFSET_ROWS}`);
     }
+  }
+
+  private async folderScope(user: RequestUser, libraryId: number, query: LibraryFolderQuery) {
+    await this.libraryService.verifyAccess(user, libraryId);
+    const library = await this.libraryService.findOne(libraryId);
+    const root = library.folders[0];
+    if (!library.folderBrowsing || !root || root.id !== query.rootId) throw new NotFoundException('Folder unavailable');
+    this.assertPaginationWindow(query.pagination.page, query.pagination.size);
+    const visible = this.queryBuilder.buildWhere(undefined, {
+      accessibleLibraryIds: [libraryId],
+      implicitLibraryId: libraryId,
+      userId: user.id,
+      timeZone: this.resolveUserTimeZone(user),
+      contentFilters: this.isSuperuser(user) ? undefined : user.contentFilters,
+    });
+    return this.bookRepo.folderScope(visible, root.id, root.path, query.segments);
+  }
+
+  async listFolders(user: RequestUser, libraryId: number, query: LibraryFolderQuery): Promise<LibraryFoldersPage> {
+    const scope = await this.folderScope(user, libraryId, query);
+    return this.bookRepo.childFolders(scope, query.pagination);
+  }
+
+  async listFolderItems(user: RequestUser, libraryId: number, query: LibraryFolderItemsQuery): Promise<BooksPage> {
+    const { direct } = await this.folderScope(user, libraryId, query);
+    return this.executeBooksQuery(
+      user.id,
+      direct,
+      {
+        pagination: query.pagination,
+        sort: query.sort,
+        collapseSeries: false,
+        collapseLinked: false,
+      },
+      { viewer: user },
+    );
   }
 
   async queryForLibrary(user: RequestUser, libraryId: number, query: BookQuery): Promise<BooksPage> {

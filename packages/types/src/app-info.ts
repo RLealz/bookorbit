@@ -213,6 +213,7 @@ export const SERVER_FEATURES = [
 export type ServerFeature = (typeof SERVER_FEATURES)[number];
 
 export interface AppInfoResponse {
+  libraryFolders?: boolean;
   /** Stable installation identity, absent on older servers. */
   instanceId?: string;
   version: string;
