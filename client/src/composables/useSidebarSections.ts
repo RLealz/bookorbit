@@ -140,7 +140,7 @@ export function useSidebarSections() {
 
   function activeIdFor(routeName: string): number | null {
     const id = route.params.id
-    return route.name === routeName && id ? Number(id) : null
+    return (route.name === routeName || (routeName === 'library' && route.name === 'library-folders')) && id ? Number(id) : null
   }
 
   function resolve(definition: SidebarSectionDefinition): SidebarSection {

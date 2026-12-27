@@ -1,10 +1,12 @@
 import { patternSeriesMemberships } from '../../db/book-pattern-series';
 import { LibraryScopeService } from '../../common/library-scope/library-scope.service';
-import { ForbiddenException, Inject, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Inject, Injectable } from '@nestjs/common';
 import { SQL, type SQLWrapper, type Subquery, and, count, eq, exists, gt, inArray, not, notExists, or, sql } from 'drizzle-orm';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
 
 import { DB } from '../../db';
+import { isOffsetWithinLimit } from '../../common/constants/pagination.constants';
+import { mapWithConcurrency } from '../../common/utils/batch.utils';
 import { accentInsensitiveIlike, buildSearchPattern } from '../../common/utils/accent-insensitive-search.utils';
 import * as schema from '../../db/schema';
 import {
@@ -19,6 +21,7 @@ import {
   smartScopes,
   libraries,
   readingProgress,
+  userBookRatings,
   userBookStatus,
 } from '../../db/schema';
 import { BookQueryBuilder } from '../book/book-query-builder.service';
@@ -47,6 +50,7 @@ type OpdsBookFilters = {
   collectionId?: number;
   smartScopeId?: number;
   author?: string;
+  authorId?: number;
   series?: string;
   seriesId?: number;
   q?: string;
@@ -80,7 +84,7 @@ type ContextSeriesRow = {
   seriesIndex: string | null;
 };
 
-type OpdsSortOrder =
+export type OpdsSortOrder =
   | 'recent'
   | 'recent_asc'
   | 'updated'
@@ -168,6 +172,7 @@ const READ_STATUS_BUCKETS = {
 
 const ACTIVE_READ_STATUSES = [...READ_STATUS_BUCKETS.reading, ...READ_STATUS_BUCKETS.finished];
 
+const SMART_SCOPE_MEMBERSHIP_CONCURRENCY = 4;
 const CATALOG_PREVIEW_LIMIT = 3;
 const SERIES_MEMBER_STATE_LIMIT = 40;
 const SERIES_AUTHOR_NAME_LIMIT = 2;
@@ -189,6 +194,29 @@ export interface OpdsPreviewBookRow {
   seriesIndex: string | null;
   addedAt: Date;
   updatedAt: Date;
+  coverVersion: Date;
+}
+
+export interface OpdsDeviceBookFacts {
+  id: number;
+  libraryId: number;
+  rating: number | null;
+  publishedDate: string | null;
+  publishedYear: number | null;
+  isbn13: string | null;
+  isbn10: string | null;
+  titleKey: string | null;
+  authorKey: string | null;
+  authors: { id: number; name: string; sortKey: string; hasPhoto: boolean }[];
+  series: { id: number; name: string; sortKey: string | null; seriesIndex: string | null; position: number; bookCount: number }[];
+  collectionIds: number[];
+  smartScopeIds: number[];
+}
+
+export interface OpdsShelfNames {
+  libraries: { id: number; name: string }[];
+  collections: { id: number; name: string }[];
+  smartScopes: { id: number; name: string }[];
 }
 
 export interface OpdsAuthorPageRow {
@@ -246,6 +274,15 @@ export function readStatusBucket(status: string | null | undefined): CatalogRead
   return 'unread';
 }
 
+/**
+ * When a book's cover last changed. Covers from before changes were recorded have no stamp and have
+ * not changed since, so the day the book was added stands in: an ordinary edit does not move it, and it
+ * differs between two books that were given the same id by a rescan.
+ */
+function coverVersionOf(row: { coverUpdatedAt: Date | null; addedAt: Date }): Date {
+  return row.coverUpdatedAt ?? row.addedAt;
+}
+
 /** "A" to "Z" after folding accents, "#" for everything else, so a jump rail never shows a letter it cannot reach. */
 function latinJumpBucketExpr(key: SQLWrapper): SQL<string> {
   const initial = sql`upper(left(public.bookorbit_unaccent(btrim(${key})), 1))`;
@@ -264,6 +301,14 @@ function titleJumpBucketExpr(text: SQL): SQL<string> {
 // Matches the web author list: a blank sort name falls back to the display name.
 const AUTHOR_SORT_KEY = sql`COALESCE(NULLIF(BTRIM(${authors.sortName}), ''), ${authors.name})`;
 const AUTHOR_SORT_COLLATION_KEY = sql`lower(public.bookorbit_unaccent(btrim(${AUTHOR_SORT_KEY})))`;
+
+/**
+ * An author's name as a key that a device can compare byte by byte. The lists order these names by the
+ * database's collation, which passes over spaces and punctuation: "Leckie" comes before "Le Guin".
+ */
+function deviceAuthorKey(name: SQLWrapper): SQL {
+  return sql`regexp_replace(lower(public.bookorbit_unaccent(${name})), '[^[:alnum:]]+', '', 'g')`;
+}
 const BOOK_COUNT_EXPR = sql`count(DISTINCT ${books.id})`;
 const READING_COUNT_EXPR = sql`count(DISTINCT ${books.id}) FILTER (WHERE ${userBookStatus.status} IN ${READ_STATUS_BUCKETS.reading})`;
 const FINISHED_COUNT_EXPR = sql`count(DISTINCT ${books.id}) FILTER (WHERE ${userBookStatus.status} IN ${READ_STATUS_BUCKETS.finished})`;
@@ -301,6 +346,8 @@ export interface OpdsBookEntry {
   folderPath: string;
   addedAt: Date;
   updatedAt: Date;
+  /** Moves only when the cover does; see `coverVersionOf`. */
+  coverVersion: Date;
   description: string | null;
   seriesId: number | null;
   seriesName: string | null;
@@ -428,16 +475,27 @@ export class OpdsBookService {
       }
     }
 
+    const clauses: SQL[] = [];
+    if (filters?.author) {
+      clauses.push(
+        sql`${books.id} IN (SELECT ${bookAuthors.bookId} FROM ${bookAuthors} INNER JOIN ${authors} ON ${authors.id} = ${bookAuthors.authorId} WHERE ${authors.name} = ${filters.author})`,
+      );
+    }
+
+    if (filters?.authorId !== undefined) {
+      clauses.push(sql`${books.id} IN (SELECT ${bookAuthors.bookId} FROM ${bookAuthors} WHERE ${bookAuthors.authorId} = ${filters.authorId})`);
+    }
+
     if (filters?.smartScopeId) {
       const where = await this.buildSmartScopeWhere(userId, filters.smartScopeId, accessibleIds, contentFilters, filters.q);
       if (!where) return null;
-      const narrowed = [where];
-      if (filters.excludeIds?.length) narrowed.push(this.excludeBookIdsClause(filters.excludeIds));
-      if (filters.excludeAudioOnly) narrowed.push(excludeAudioOnlyBooks());
-      return { where: and(...narrowed)! };
+      clauses.push(where);
+      if (filters.excludeIds?.length) clauses.push(this.excludeBookIdsClause(filters.excludeIds));
+      if (filters.excludeAudioOnly) clauses.push(excludeAudioOnlyBooks());
+      return { where: and(...clauses)! };
     }
 
-    const clauses: SQL[] = [inArray(books.libraryId, accessibleIds), eq(books.status, 'present')];
+    clauses.push(inArray(books.libraryId, accessibleIds), eq(books.status, 'present'));
 
     if (filters?.libraryId) clauses.push(eq(books.libraryId, filters.libraryId));
 
@@ -448,12 +506,6 @@ export class OpdsBookService {
     if (filters?.collectionId) {
       clauses.push(
         sql`${books.id} IN (SELECT ${collectionBooks.bookId} FROM ${collectionBooks} WHERE ${collectionBooks.collectionId} = ${filters.collectionId})`,
-      );
-    }
-
-    if (filters?.author) {
-      clauses.push(
-        sql`${books.id} IN (SELECT ${bookAuthors.bookId} FROM ${bookAuthors} INNER JOIN ${authors} ON ${authors.id} = ${bookAuthors.authorId} WHERE ${authors.name} = ${filters.author})`,
       );
     }
 
@@ -713,25 +765,6 @@ export class OpdsBookService {
     return this.fetchBookEntries(ids);
   }
 
-  async getDistinctAuthors(userId: number, isSuperuser = false, contentFilters?: ContentFilterRules): Promise<{ name: string; bookCount: number }[]> {
-    const accessibleIds = await this.getAccessibleLibraryIds(userId, isSuperuser);
-    if (accessibleIds.length === 0) return [];
-
-    const filterClauses = !isSuperuser && contentFilters ? buildContentFilterClauses(contentFilters, this.db) : [];
-
-    return this.db
-      .select({
-        name: authors.name,
-        bookCount: sql<number>`count(DISTINCT ${bookAuthors.bookId})::int`,
-      })
-      .from(authors)
-      .innerJoin(bookAuthors, eq(bookAuthors.authorId, authors.id))
-      .innerJoin(books, and(eq(books.id, bookAuthors.bookId), eq(books.status, 'present'), ...filterClauses))
-      .where(inArray(books.libraryId, accessibleIds))
-      .groupBy(authors.name, authors.sortName)
-      .orderBy(sql`${authors.sortName} ASC NULLS LAST`);
-  }
-
   async getDistinctSeries(
     userId: number,
     isSuperuser = false,
@@ -759,7 +792,15 @@ export class OpdsBookService {
 
   async getDistinctAuthorsPage(
     userId: number,
-    opts: { q?: string; limit: number; offset: number; sort?: CatalogListSort; filter?: CatalogListFilter } & CatalogVisibilityOptions,
+    opts: {
+      q?: string;
+      limit: number;
+      offset: number;
+      sort?: CatalogListSort;
+      filter?: CatalogListFilter;
+      // false skips the top-series and preview lookups, for callers that only list names.
+      details?: boolean;
+    } & CatalogVisibilityOptions,
     isSuperuser = false,
     contentFilters?: ContentFilterRules,
   ): Promise<OpdsCatalogListPage<OpdsAuthorPageRow>> {
@@ -782,6 +823,7 @@ export class OpdsBookService {
 
     const ranked = this.db
       .select({
+        id: authors.id,
         letter: sql<string>`${letter}`.as('letter'),
         rn: sql<number>`(row_number() OVER (ORDER BY ${joinOrder(order)}) - 1)::int`.as('rn'),
       })
@@ -793,6 +835,18 @@ export class OpdsBookService {
       .groupBy(authors.id)
       .having(having)
       .as('ranked');
+
+    // Beyond the SQL OFFSET window, page by the same zero-based rank used for the jump rail.
+    const deepPage = !isOffsetWithinLimit(opts.offset);
+    if (deepPage) {
+      const pageIds = this.db
+        .select({ id: ranked.id })
+        .from(ranked)
+        .where(sql`${ranked.rn} >= ${opts.offset}::bigint`)
+        .orderBy(ranked.rn)
+        .limit(opts.limit + 1);
+      where.push(inArray(authors.id, pageIds));
+    }
 
     const [rows, summary] = await Promise.all([
       this.db
@@ -814,12 +868,21 @@ export class OpdsBookService {
         .having(having)
         .orderBy(...order)
         .limit(opts.limit + 1)
-        .offset(opts.offset),
+        .offset(deepPage ? 0 : opts.offset),
       this.summarizeRankedLetters(ranked),
     ]);
 
     const hasNext = rows.length > opts.limit;
     const pageRows = hasNext ? rows.slice(0, opts.limit) : rows;
+    if (opts.details === false) {
+      return {
+        items: pageRows.map((row) => ({ ...row, seriesName: null, previews: [] })),
+        hasNext,
+        total: summary.total,
+        buckets: summary.buckets,
+      };
+    }
+
     const authorIds = pageRows.map((row) => row.id);
     const titleOrder = authorIds.length ? await this.userPreferences.getTitleOrderMode(userId) : undefined;
     const [seriesNames, previews] = await Promise.all([
@@ -1019,6 +1082,7 @@ export class OpdsBookService {
         title: bookMetadata.title,
         folderPath: books.folderPath,
         coverSource: bookMetadata.coverSource,
+        coverUpdatedAt: bookMetadata.coverUpdatedAt,
         seriesIndex: bookMetadata.seriesIndex,
         addedAt: books.addedAt,
         updatedAt: books.updatedAt,
@@ -1083,6 +1147,7 @@ export class OpdsBookService {
         title: bookMetadata.title,
         folderPath: books.folderPath,
         coverSource: bookMetadata.coverSource,
+        coverUpdatedAt: bookMetadata.coverUpdatedAt,
         addedAt: books.addedAt,
         updatedAt: books.updatedAt,
         firstAuthor,
@@ -1138,6 +1203,7 @@ export class OpdsBookService {
               title: bookMetadata.title,
               folderPath: books.folderPath,
               coverSource: bookMetadata.coverSource,
+              coverUpdatedAt: bookMetadata.coverUpdatedAt,
               seriesIndex: bookMetadata.seriesIndex,
               addedAt: books.addedAt,
               updatedAt: books.updatedAt,
@@ -1156,6 +1222,202 @@ export class OpdsBookService {
       finished: Number(counts?.finished ?? 0),
       previews: previewRows.map(mapPreviewRow),
     };
+  }
+
+  /** The cover version of each book, for payloads whose own query does not read it. */
+  async getCoverVersions(bookIds: number[]): Promise<Map<number, Date>> {
+    if (bookIds.length === 0) return new Map();
+    const rows = await this.db
+      .select({ id: books.id, addedAt: books.addedAt, coverUpdatedAt: bookMetadata.coverUpdatedAt })
+      .from(books)
+      .leftJoin(bookMetadata, eq(bookMetadata.bookId, books.id))
+      .where(inArray(books.id, bookIds));
+    return new Map(rows.map((row) => [row.id, coverVersionOf(row)]));
+  }
+
+  /**
+   * What a reader's device needs to order, group and shelve the given books by itself. Books the
+   * reader cannot see are left out, and so is every shelf, so the answer says no more than the lists do.
+   */
+  async getDeviceBookFacts(
+    userId: number,
+    bookIds: number[],
+    isSuperuser = false,
+    contentFilters?: ContentFilterRules,
+    options: CatalogVisibilityOptions = {},
+  ): Promise<OpdsDeviceBookFacts[]> {
+    const scope = await this.buildCatalogScope(userId, { ids: bookIds, ...options }, isSuperuser, contentFilters);
+    if (!scope) return [];
+    const titleOrder = await this.userPreferences.getTitleOrderMode(userId);
+
+    const rows = await this.db
+      .select({
+        id: books.id,
+        libraryId: books.libraryId,
+        publishedDate: bookMetadata.publishedDate,
+        publishedYear: bookMetadata.publishedYear,
+        isbn13: bookMetadata.isbn13,
+        isbn10: bookMetadata.isbn10,
+        titleKey: sql<string | null>`${bookTitleKey(titleOrder)}`,
+        authorKey: sql<string | null>`${deviceAuthorKey(books.primaryAuthorSortName)}`,
+        rating: sql<number | null>`coalesce(${userBookRatings.ratingExact}, ${userBookRatings.rating})`,
+      })
+      .from(books)
+      .leftJoin(bookMetadata, eq(bookMetadata.bookId, books.id))
+      .leftJoin(userBookRatings, and(eq(userBookRatings.bookId, books.id), eq(userBookRatings.userId, userId)))
+      .where(scope.where)
+      .orderBy(books.id);
+    const visibleIds = rows.map((row) => row.id);
+    if (visibleIds.length === 0) return [];
+
+    const [authorsByBook, seriesByBook, collectionsByBook, scopesByBook] = await Promise.all([
+      this.findDeviceBookAuthors(visibleIds),
+      this.findDeviceBookSeries(userId, visibleIds, isSuperuser, contentFilters, options, titleOrder),
+      this.findDeviceBookCollections(userId, visibleIds),
+      this.findDeviceBookSmartScopes(userId, visibleIds, isSuperuser, contentFilters),
+    ]);
+
+    return rows.map((row) => ({
+      ...row,
+      authors: authorsByBook.get(row.id) ?? [],
+      series: seriesByBook.get(row.id) ?? [],
+      collectionIds: collectionsByBook.get(row.id) ?? [],
+      smartScopeIds: scopesByBook.get(row.id) ?? [],
+    }));
+  }
+
+  /** The name of every shelf the reader's lists show, without the counts and covers those carry. */
+  async getShelfNames(userId: number, isSuperuser = false, options: CatalogVisibilityOptions = {}): Promise<OpdsShelfNames> {
+    let accessibleIds = await this.getAccessibleLibraryIds(userId, isSuperuser);
+    if (options.excludeAudioOnly) {
+      const audioOnly = new Set(await this.findAudioOnlyLibraryIds(accessibleIds));
+      accessibleIds = accessibleIds.filter((id) => !audioOnly.has(id));
+    }
+    const [libraryRows, collectionRows, scopeRows] = await Promise.all([
+      accessibleIds.length === 0
+        ? Promise.resolve([])
+        : this.db
+            .select({ id: libraries.id, name: libraries.name })
+            .from(libraries)
+            .where(inArray(libraries.id, accessibleIds))
+            .orderBy(libraries.name),
+      this.collectionRepository.findVisibleNames(userId),
+      this.getUserSmartScopes(userId),
+    ]);
+    return {
+      libraries: libraryRows,
+      collections: collectionRows,
+      smartScopes: scopeRows.map(({ id, name }) => ({ id, name })),
+    };
+  }
+
+  private async findDeviceBookAuthors(bookIds: number[]): Promise<Map<number, OpdsDeviceBookFacts['authors']>> {
+    const rows = await this.db
+      .select({
+        bookId: bookAuthors.bookId,
+        id: authors.id,
+        name: authors.name,
+        sortKey: sql<string>`${deviceAuthorKey(AUTHOR_SORT_KEY)}`,
+        hasPhoto: authors.hasPhoto,
+      })
+      .from(bookAuthors)
+      .innerJoin(authors, eq(authors.id, bookAuthors.authorId))
+      .where(inArray(bookAuthors.bookId, bookIds))
+      .orderBy(bookAuthors.bookId, bookAuthors.displayOrder, authors.id);
+    return groupByBook(rows);
+  }
+
+  // Positions and counts run over the whole series, so a device holding three of its seven books
+  // still knows which three they are.
+  private async findDeviceBookSeries(
+    userId: number,
+    bookIds: number[],
+    isSuperuser: boolean,
+    contentFilters: ContentFilterRules | undefined,
+    options: CatalogVisibilityOptions,
+    titleOrder: TitleOrderMode | undefined,
+  ): Promise<Map<number, OpdsDeviceBookFacts['series']>> {
+    const accessibleIds = await this.getAccessibleLibraryIds(userId, isSuperuser);
+    const memberOrder = [...seriesIndexOrderBy(bookSeriesMemberships, 'ASC'), keyOrderBy(bookTitleKey(titleOrder), 'ASC'), sql`${books.id} ASC`];
+    const deviceSeries = this.db
+      .select({ seriesId: bookSeriesMemberships.seriesId })
+      .from(bookSeriesMemberships)
+      .where(inArray(bookSeriesMemberships.bookId, bookIds));
+    const members = this.db
+      .select({
+        bookId: sql<number>`${books.id}`.as('member_book_id'),
+        seriesId: sql<number>`${bookSeriesMemberships.seriesId}`.as('member_series_id'),
+        seriesIndex: sql<string | null>`${bookSeriesMemberships.seriesIndex}`.as('member_series_index'),
+        displayOrder: sql<number>`${bookSeriesMemberships.displayOrder}`.as('member_display_order'),
+        position: sql<number>`(row_number() OVER (PARTITION BY ${bookSeriesMemberships.seriesId} ORDER BY ${joinOrder(memberOrder)}))::int`.as(
+          'member_position',
+        ),
+        bookCount: sql<number>`(count(*) OVER (PARTITION BY ${bookSeriesMemberships.seriesId}))::int`.as('member_book_count'),
+      })
+      .from(bookSeriesMemberships)
+      .innerJoin(
+        books,
+        and(
+          eq(books.id, bookSeriesMemberships.bookId),
+          eq(books.status, 'present'),
+          ...this.bookVisibilityClauses(isSuperuser, contentFilters, options),
+        ),
+      )
+      .leftJoin(bookMetadata, eq(bookMetadata.bookId, books.id))
+      .where(and(inArray(bookSeriesMemberships.seriesId, deviceSeries), inArray(books.libraryId, accessibleIds)))
+      .as('members');
+
+    const rows = await this.db
+      .select({
+        bookId: members.bookId,
+        id: bookSeries.id,
+        name: bookSeries.name,
+        sortKey: sql<string | null>`${seriesNameKey(titleOrder)}`,
+        seriesIndex: members.seriesIndex,
+        position: members.position,
+        bookCount: members.bookCount,
+      })
+      .from(members)
+      .innerJoin(bookSeries, eq(bookSeries.id, members.seriesId))
+      .where(inArray(members.bookId, bookIds))
+      .orderBy(members.bookId, members.displayOrder, bookSeries.id);
+    return groupByBook(rows);
+  }
+
+  private async findDeviceBookCollections(userId: number, bookIds: number[]): Promise<Map<number, number[]>> {
+    const rows = await this.collectionRepository.findVisibleMemberships(userId, bookIds);
+    const byBook = new Map<number, number[]>();
+    for (const row of rows) byBook.set(row.bookId, [...(byBook.get(row.bookId) ?? []), row.collectionId]);
+    return byBook;
+  }
+
+  private async findDeviceBookSmartScopes(
+    userId: number,
+    bookIds: number[],
+    isSuperuser: boolean,
+    contentFilters: ContentFilterRules | undefined,
+  ): Promise<Map<number, number[]>> {
+    const scopes = await this.getUserSmartScopes(userId);
+    const accessibleIds = await this.getAccessibleLibraryIds(userId, isSuperuser);
+    const memberships = await mapWithConcurrency(scopes, SMART_SCOPE_MEMBERSHIP_CONCURRENCY, async (scope) => {
+      // One scope with rules that no longer hold up must not cost the reader every other shelf.
+      const where = await this.buildSmartScopeWhere(userId, scope.id, accessibleIds, contentFilters).catch((error: unknown) => {
+        if (error instanceof BadRequestException) return null;
+        throw error;
+      });
+      if (!where) return { scopeId: scope.id, bookIds: [] };
+      const rows = await this.db
+        .select({ id: books.id })
+        .from(books)
+        .leftJoin(bookMetadata, eq(bookMetadata.bookId, books.id))
+        .where(and(inArray(books.id, bookIds), where));
+      return { scopeId: scope.id, bookIds: rows.map((row) => row.id) };
+    });
+    const byBook = new Map<number, number[]>();
+    for (const { scopeId, bookIds: members } of memberships) {
+      for (const bookId of members) byBook.set(bookId, [...(byBook.get(bookId) ?? []), scopeId]);
+    }
+    return byBook;
   }
 
   // Offsets into the list getBooksPage would return for the same filters and
@@ -1595,6 +1857,7 @@ export class OpdsBookService {
           publisher: bookMetadata.publisher,
           isbn13: bookMetadata.isbn13,
           coverSource: bookMetadata.coverSource,
+          coverUpdatedAt: bookMetadata.coverUpdatedAt,
           primaryFileId: books.primaryFileId,
           formatPriority: libraries.formatPriority,
         })
@@ -1667,6 +1930,7 @@ export class OpdsBookService {
           folderPath: row.folderPath,
           addedAt: row.addedAt,
           updatedAt: row.bookUpdatedAt,
+          coverVersion: coverVersionOf(row),
           description: row.description,
           seriesId: contextSeries?.seriesId ?? row.seriesId,
           seriesName: contextSeries?.seriesName ?? row.seriesName,
@@ -1745,11 +2009,22 @@ export class OpdsBookService {
   }
 }
 
+function groupByBook<T extends { bookId: number }>(rows: T[]): Map<number, Omit<T, 'bookId'>[]> {
+  const byBook = new Map<number, Omit<T, 'bookId'>[]>();
+  for (const { bookId, ...rest } of rows) {
+    const list = byBook.get(bookId);
+    if (list) list.push(rest);
+    else byBook.set(bookId, [rest]);
+  }
+  return byBook;
+}
+
 function mapPreviewRow(row: {
   id: number;
   title: string | null;
   folderPath: string;
   coverSource: string | null;
+  coverUpdatedAt: Date | null;
   seriesIndex: string | null;
   addedAt: Date;
   updatedAt: Date;
@@ -1761,6 +2036,7 @@ function mapPreviewRow(row: {
     seriesIndex: row.seriesIndex,
     addedAt: row.addedAt,
     updatedAt: row.updatedAt,
+    coverVersion: coverVersionOf(row),
   };
 }
 

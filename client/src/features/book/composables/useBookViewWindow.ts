@@ -40,7 +40,7 @@ export function useBookViewWindow<Id extends ViewScopeId = number>(options: {
   scopeId: Ref<Id | null>
   /** Read inside a computed, so an endpoint that also depends on the host's own state follows it. */
   listEndpoint: (id: Id) => string
-  bucketsEndpoint: (id: Id) => string
+  bucketsEndpoint: (id: Id) => string | null
   viewMode: Ref<string>
   railEnabled?: Ref<boolean>
   railViewport?: Ref<HTMLElement | null>
@@ -141,7 +141,7 @@ export function useBookViewWindow<Id extends ViewScopeId = number>(options: {
   }
 
   function handleRange(startIndex: number, endIndex: number) {
-    window.ensureRange(startIndex, endIndex)
+    window.showRange(startIndex, endIndex)
   }
 
   const bucketKind = computed(() => jumpBucketKindForSort(sort.value))
@@ -205,7 +205,7 @@ export function useBookViewWindow<Id extends ViewScopeId = number>(options: {
 
   function handleJump(bucket: JumpBucket) {
     scrollToIndex?.(bucket.index)
-    window.ensureRange(bucket.index, bucket.index + BOOK_WINDOW_BLOCK_SIZE - 1)
+    window.showRange(bucket.index, bucket.index + BOOK_WINDOW_BLOCK_SIZE - 1, { immediate: true })
     firstVisibleIndex.value = bucket.index
   }
 

@@ -9,6 +9,8 @@ import type {
   CawpileRating,
   ContentFilterRules,
   CustomMetadataFieldTypeMap,
+  LibraryFoldersPage,
+  LibraryFolderQuery,
   JumpBucketKind,
   JumpBucketsResponse,
   SortField,
@@ -52,6 +54,7 @@ import { captureSortInputs, refreshSortTitlesForBooks, setSortTitleOverride, tou
 import { LINK_FOLDED_BY_PREFERENCE_SQL, LINK_FOLDED_BY_SORT_SQL, LINK_FOLDED_COUNT_SQL, linkMembersCte } from '../../db/link-collapse-sql';
 import { preserveOutgoingChapters } from '../../db/preserve-audiobook-revision';
 import { DB } from '../../db';
+import { runCancellable } from '../../db/cancellable-query';
 import { bookLastReadAtSql, bookLastReadJoinSql, bookLastReadOnSql, bookLastReadRowsSql } from '../../db/book-last-read';
 import { workCountSql } from '../../db/book-work-key';
 import { postgresTimeZone } from '../../db/postgres-timezone';
@@ -596,6 +599,52 @@ export class BookRepository {
     @Optional() private readonly seriesMemberships?: SeriesMembershipService,
   ) {}
 
+  folderScope(visible: SQL | undefined, rootId: number, root: string, segments: string[]) {
+    // Use the scanner's indexed primary path, including for old rows with a null or stale rel_path.
+    const prefix = [root.replace(/\/+$/, ''), ...segments, ''].join('/');
+    const path = bookFiles.absolutePath;
+    const tail = sql`substr(${path}, char_length(${prefix}::text) + 1)`;
+    const scope = and(visible, eq(books.libraryFolderId, rootId), eq(books.status, 'present'));
+    const primary = and(
+      eq(bookFiles.id, books.primaryFileId),
+      eq(bookFiles.bookId, books.id),
+      eq(bookFiles.libraryFolderId, rootId),
+      eq(bookFiles.role, 'content'),
+      sql`starts_with(${path}, ${prefix})`,
+      sql`${tail} !~ ${'(^|/)([.]{1,2}|)(/|$)|[[:cntrl:]]|\\\\'}`,
+    );
+    const direct = and(scope, sql`exists (select 1 from ${bookFiles} where ${primary} and strpos(${tail}, '/') = 0)`);
+    return { direct, scope, primary, tail };
+  }
+
+  async childFolders(
+    { scope, primary, tail }: ReturnType<BookRepository['folderScope']>,
+    { page, size }: LibraryFolderQuery['pagination'],
+    signal?: AbortSignal,
+  ): Promise<LibraryFoldersPage> {
+    // Group before sorting or paging. A single primary file contributes once to its immediate child.
+    const result = await runCancellable(this.db, signal, (executor) =>
+      executor.execute<{ items: LibraryFoldersPage['items']; total: number }>(sql`
+      with children as (
+        select split_part(${tail}, '/', 1) as name, count(*)::int as "bookCount"
+        from ${books} join ${bookFiles} on ${primary}
+        left join ${bookMetadata} on ${bookMetadata.bookId} = ${books.id}
+        where ${scope} and strpos(${tail}, '/') > 0
+        group by 1
+      ), paged as (
+        select name, "bookCount" from children
+        order by array(
+          select case when chunk[1] ~ '^[0-9]' then lpad(chunk[1], 255, '0') else lower(chunk[1]) end
+          from regexp_matches(name, '[0-9]+|[^0-9]+', 'g') as chunk
+        ), name collate "C"
+        limit ${size} offset ${page * size}
+      )
+      select (select count(*)::int from children) as total, coalesce(json_agg(paged), '[]'::json) as items from paged
+    `),
+    );
+    return { ...result.rows[0]!, page, size };
+  }
+
   private visibleWhere(where: SQL | undefined): SQL {
     return where ? and(where, ne(books.status, 'processing'))! : ne(books.status, 'processing');
   }
@@ -618,52 +667,55 @@ export class BookRepository {
     return this.db.transaction((tx) => callback(tx));
   }
 
-  async findCards(opts: { where: SQL | undefined; orderBy: SQL[]; limit: number; offset: number; userId: number }) {
-    const { where, orderBy, limit, offset, userId } = opts;
+  /** Aborting `signal` stops the listing in the database, here and in the collapsed variants. */
+  async findCards(opts: { where: SQL | undefined; orderBy: SQL[]; limit: number; offset: number; userId: number; signal?: AbortSignal }) {
+    const { where, orderBy, limit, offset, userId, signal } = opts;
     const visibleWhere = this.visibleWhere(where);
 
-    const rows = await this.db
-      .select({
-        id: books.id,
-        libraryId: books.libraryId,
-        status: books.status,
-        coverAspectRatio: libraries.coverAspectRatio,
-        primaryFileId: books.primaryFileId,
-        folderPath: books.folderPath,
-        addedAt: books.addedAt,
-        updatedAt: books.updatedAt,
-        title: bookMetadata.title,
-        seriesId: bookMetadata.seriesId,
-        seriesName: bookMetadata.seriesName,
-        seriesIndex: bookMetadata.seriesIndex,
-        seriesUnit: bookMetadata.seriesUnit,
-        seriesVolumeIndex: bookMetadata.seriesVolumeIndex,
-        publishedDate: bookMetadata.publishedDate,
-        publishedYear: bookMetadata.publishedYear,
-        language: bookMetadata.language,
-        rating: userBookRatings.rating,
-        ratingExact: userBookRatings.ratingExact,
-        coverSource: bookMetadata.coverSource,
-        lockedFields: bookMetadata.lockedFields,
-        subtitle: bookMetadata.subtitle,
-        publisher: bookMetadata.publisher,
-        editionName: bookMetadata.editionName,
-        pageCount: bookMetadata.pageCount,
-        isbn13: bookMetadata.isbn13,
-        hardcoverId: bookMetadata.hardcoverId,
-        hardcoverEditionId: bookMetadata.hardcoverEditionId,
-        metadataScore: bookMetadata.metadataScore,
-        _total: sql<number>`count(*) over()`.as('_total'),
-      })
-      .from(books)
-      .innerJoin(libraries, eq(libraries.id, books.libraryId))
-      .leftJoin(bookMetadata, eq(bookMetadata.bookId, books.id))
-      .leftJoin(userBookRatings, and(eq(userBookRatings.bookId, books.id), eq(userBookRatings.userId, userId)))
-      .leftJoin(bookLastReadRowsSql(userId), bookLastReadOnSql(books.id))
-      .where(visibleWhere)
-      .orderBy(...orderBy)
-      .limit(limit)
-      .offset(offset);
+    const rows = await runCancellable(this.db, signal, (executor) =>
+      executor
+        .select({
+          id: books.id,
+          libraryId: books.libraryId,
+          status: books.status,
+          coverAspectRatio: libraries.coverAspectRatio,
+          primaryFileId: books.primaryFileId,
+          folderPath: books.folderPath,
+          addedAt: books.addedAt,
+          updatedAt: books.updatedAt,
+          title: bookMetadata.title,
+          seriesId: bookMetadata.seriesId,
+          seriesName: bookMetadata.seriesName,
+          seriesIndex: bookMetadata.seriesIndex,
+          seriesUnit: bookMetadata.seriesUnit,
+          seriesVolumeIndex: bookMetadata.seriesVolumeIndex,
+          publishedDate: bookMetadata.publishedDate,
+          publishedYear: bookMetadata.publishedYear,
+          language: bookMetadata.language,
+          rating: userBookRatings.rating,
+          ratingExact: userBookRatings.ratingExact,
+          coverSource: bookMetadata.coverSource,
+          lockedFields: bookMetadata.lockedFields,
+          subtitle: bookMetadata.subtitle,
+          publisher: bookMetadata.publisher,
+          editionName: bookMetadata.editionName,
+          pageCount: bookMetadata.pageCount,
+          isbn13: bookMetadata.isbn13,
+          hardcoverId: bookMetadata.hardcoverId,
+          hardcoverEditionId: bookMetadata.hardcoverEditionId,
+          metadataScore: bookMetadata.metadataScore,
+          _total: sql<number>`count(*) over()`.as('_total'),
+        })
+        .from(books)
+        .innerJoin(libraries, eq(libraries.id, books.libraryId))
+        .leftJoin(bookMetadata, eq(bookMetadata.bookId, books.id))
+        .leftJoin(userBookRatings, and(eq(userBookRatings.bookId, books.id), eq(userBookRatings.userId, userId)))
+        .leftJoin(bookLastReadRowsSql(userId), bookLastReadOnSql(books.id))
+        .where(visibleWhere)
+        .orderBy(...orderBy)
+        .limit(limit)
+        .offset(offset),
+    );
 
     const total = rows.length > 0 ? rows[0]._total : await this.countWhere(visibleWhere);
 
@@ -705,11 +757,13 @@ export class BookRepository {
     limit: number;
     offset: number;
     userId: number;
+    signal?: AbortSignal;
   }): Promise<Awaited<ReturnType<BookRepository['findCards']>> & { bookTotal: number }> {
-    const { where, orderBy, limit, offset, userId } = opts;
+    const { where, orderBy, limit, offset, userId, signal } = opts;
     const visibleWhere = this.visibleWhere(where);
     const link = this.linkCollapseParts(visibleWhere, true, userId, opts.sortByRepresentative ? undefined : orderBy);
-    const page = await this.db.execute<{ card_id: number; total_count: string; folded_count: string }>(sql`
+    const page = await runCancellable(this.db, signal, (executor) =>
+      executor.execute<{ card_id: number; total_count: string; folded_count: string }>(sql`
       WITH ${link.prefixCte}
       folded AS (SELECT ${LINK_FOLDED_COUNT_SQL} AS folded_count)
       SELECT
@@ -725,7 +779,8 @@ export class BookRepository {
       WHERE ${link.where}
       ORDER BY ${sql.join(orderBy, sql`, `)}
       LIMIT ${limit} OFFSET ${offset}
-    `);
+    `),
+    );
 
     const first = page.rows[0];
     if (!first) {
@@ -1061,6 +1116,7 @@ export class BookRepository {
     /** Fold linked books to their representative before series are grouped, so no series counts one twice. */
     collapseLinked?: boolean;
     titleOrder?: TitleOrderMode;
+    signal?: AbortSignal;
   }): Promise<{
     rows: Array<{
       id: number;
@@ -1148,7 +1204,8 @@ export class BookRepository {
               AND ${collectionBooks.bookId} = ${books.id}
           )`;
 
-    const result = await this.db.execute<CollapsedRawRow>(sql`
+    const result = await runCancellable(this.db, opts.signal, (executor) =>
+      executor.execute<CollapsedRawRow>(sql`
       WITH ${link.prefixCte}
       base_rows AS (
         SELECT
@@ -1381,7 +1438,8 @@ export class BookRepository {
       ) r ON true
       ${bookLastReadJoinSql(sql`r.id`, userId)}
       ORDER BY ${orderBy}
-    `);
+    `),
+    );
 
     const queryRows = result.rows as CollapsedRawRow[];
     const total = Number(queryRows[0]?.total_count ?? 0);
@@ -3019,6 +3077,8 @@ export class BookRepository {
     /** Set when this write moved the text position, so clients can tell which one is fresher. */
     textUpdatedAt?: Date | null,
     editedAt?: Date,
+    /** The client that moved the text position. Ignored on a row whose text position stays put. */
+    savedFrom: string | null = null,
   ): Promise<boolean> {
     const now = new Date();
     const normalizedKoboLocationSource = this.normalizeKoboLocationPart(koboLocationSource);
@@ -3029,7 +3089,7 @@ export class BookRepository {
     const narrationColumns = narration
       ? { narrationPercentage: this.clampProgressPercentage(narration.percentage), narrationUpdatedAt: narration.updatedAt }
       : {};
-    const textColumns = textUpdatedAt ? { textUpdatedAt } : {};
+    const textColumns = textUpdatedAt ? { textUpdatedAt, savedFrom } : {};
     // A write that leaves out the narration marker keeps the one stored: a client that saves only
     // its text position used to erase the marker another client had left. An explicit null clears.
     const markerColumns = {
@@ -3106,6 +3166,7 @@ export class BookRepository {
     mediaOverlaySectionIndex: number | null;
     koreaderProgress: string | null;
     sourceUpdatedAt: Date;
+    savedFrom: string | null;
   }): Promise<boolean> {
     // A marker moved here moves the narration's stamp with it, or a comparison of stamps would
     // prefer the text position over a newer marker.
@@ -3128,6 +3189,7 @@ export class BookRepository {
         updatedAt: params.sourceUpdatedAt,
         lastReadAt: params.sourceUpdatedAt,
         textUpdatedAt: params.sourceUpdatedAt,
+        savedFrom: params.savedFrom,
         ...narrationColumns,
       })
       .onConflictDoUpdate({
@@ -3143,6 +3205,7 @@ export class BookRepository {
           updatedAt: params.sourceUpdatedAt,
           lastReadAt: params.sourceUpdatedAt,
           textUpdatedAt: params.sourceUpdatedAt,
+          savedFrom: params.savedFrom,
           ...narrationColumns,
         },
         setWhere: lte(readingProgress.updatedAt, params.sourceUpdatedAt),

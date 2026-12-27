@@ -88,6 +88,15 @@ export class LibraryService {
     await this.libraryScope.assertLevel(user, libraryId, required);
   }
 
+  private folderCapability(library: { readOnly: boolean; organizationMode: string }, rootCount: number) {
+    return this.config.get<boolean>('app.libraryFolders') === true &&
+      library.readOnly &&
+      library.organizationMode === 'book_per_file' &&
+      rootCount === 1
+      ? { folderBrowsing: true }
+      : {};
+  }
+
   async findAll(user: RequestUser) {
     const librariesForUser = await this.findLibrariesForUser(user);
     const folders = await this.libraryRepo.findFoldersByLibraryIds(librariesForUser.map((library) => library.id));
@@ -104,6 +113,7 @@ export class LibraryService {
 
     return librariesForUser.map((library) => ({
       ...normalizeLibraryOrganizationMode(library),
+      ...this.folderCapability(library, foldersByLibraryId.get(library.id)?.length ?? 0),
       folders: (foldersByLibraryId.get(library.id) ?? []).map(({ id, path, createdAt }) => ({ id, path, createdAt })),
     }));
   }
@@ -148,7 +158,7 @@ export class LibraryService {
     const [library] = await this.libraryRepo.findById(id);
     if (!library) throw new NotFoundException('Library not found');
     const folders = await this.libraryRepo.findFoldersByLibrary(id);
-    return { ...normalizeLibraryOrganizationMode(library), folders };
+    return { ...normalizeLibraryOrganizationMode(library), ...this.folderCapability(library, folders.length), folders };
   }
 
   private async assertRegexMetadataLibrary(libraryId: number | undefined) {
@@ -226,18 +236,19 @@ export class LibraryService {
         library.id,
         folders.map((folder) => folder.path),
         library.readOnly,
+        library.excludePatterns,
       );
     }
 
     this.scanScheduler.syncSchedule(library.id, dto.autoScanCronExpression ?? null);
     this.scannerService.startScanAsync(library.id);
 
-    return { ...normalizeLibraryOrganizationMode(library), folders };
+    return { ...normalizeLibraryOrganizationMode(library), ...this.folderCapability(library, folders.length), folders };
   }
 
   async update(id: number, dto: UpdateLibraryDto) {
     using roots =
-      dto.folders !== undefined || dto.readOnly !== undefined || dto.watch !== undefined
+      dto.folders !== undefined || dto.readOnly !== undefined || dto.watch !== undefined || dto.excludePatterns !== undefined
         ? libraryFilePolicy.beginRootChange(dto.folders !== undefined ? id : undefined)
         : null;
     const [existing] = await this.libraryRepo.findById(id);
@@ -320,14 +331,16 @@ export class LibraryService {
     const folders = await this.libraryRepo.findFoldersByLibrary(id);
 
     const watchChanged = dto.watch !== undefined && dto.watch !== existing.watch;
+    const exclusionsChanged = dto.excludePatterns !== undefined && !isDeepStrictEqual(dto.excludePatterns, existing.excludePatterns);
     const nextWatch = dto.watch ?? existing.watch;
     if (watchChanged && !nextWatch) {
       await this.fileWatcherService.stopWatcher(id);
-    } else if (nextWatch && (watchChanged || folderPaths !== undefined || modeChanged)) {
+    } else if (nextWatch && (watchChanged || folderPaths !== undefined || modeChanged || exclusionsChanged)) {
       await this.fileWatcherService.startWatcher(
         id,
         folders.map((f) => f.path),
         updated.readOnly,
+        updated.excludePatterns,
       );
     }
 
@@ -335,7 +348,7 @@ export class LibraryService {
       dto.formatPriority !== undefined || dto.allowedFormats !== undefined || dto.excludePatterns !== undefined || folderPaths !== undefined;
     if (shouldRescan) this.scannerService.startScanAsync(id);
 
-    return { ...normalizeLibraryOrganizationMode(updated), folders };
+    return { ...normalizeLibraryOrganizationMode(updated), ...this.folderCapability(updated, folders.length), folders };
   }
 
   private async changeFileMode<T>(id: number, readOnly: boolean, save: () => Promise<T>): Promise<T> {

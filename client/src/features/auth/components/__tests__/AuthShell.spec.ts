@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { computed } from 'vue'
+import BrandWordmark from '@/components/BrandWordmark.vue'
 import AuthGalaxy from '../AuthGalaxy.vue'
 import AuthShell from '../AuthShell.vue'
 
@@ -29,7 +30,7 @@ describe('AuthShell', () => {
     const section = wrapper.get('section')
 
     expect(wrapper.get(`#${section.attributes('aria-labelledby')}`).text()).toBe('Sign in to your account')
-    expect(section.get('.sr-only').text()).toBe('BookOrbit')
+    expect(wrapper.getComponent(BrandWordmark).text()).toBe('HomeHQ Library')
     expect(section.find('form').exists()).toBe(true)
   })
 

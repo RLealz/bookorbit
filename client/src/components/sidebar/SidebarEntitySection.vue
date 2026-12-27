@@ -12,10 +12,12 @@ import SidebarBadge from '@/components/sidebar/SidebarBadge.vue'
 import { formatCompactNumber, formatNumber } from '@/i18n/formatters'
 import { entityCount, type CountableEntity } from '@/lib/entity-count'
 import { useDraggableOrder } from '@/composables/useDraggableOrder'
+import { useLibraryMode } from '@/features/library/composables/useLibraryMode'
 import { useSidebarPrefs } from '@/composables/useSidebarPrefs'
 import type { SidebarItemActivity } from '@/composables/useSidebarLibraryActivity'
 
 export interface SidebarEntity extends CountableEntity {
+  folderBrowsing?: boolean
   id: number
   displayOrder: number
   name: string
@@ -168,7 +170,11 @@ function activityOf(item: SidebarEntity): SidebarItemActivity | null {
   return props.activity?.(item) ?? null
 }
 
+const { prefersFolders } = useLibraryMode()
 function itemRoute(item: SidebarEntity) {
+  if (props.routeName === 'library' && item.folderBrowsing && prefersFolders(item.id)) {
+    return { name: 'library-folders', params: { id: item.id } }
+  }
   return { name: props.routeName, params: { id: item.id } }
 }
 

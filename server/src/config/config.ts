@@ -4,6 +4,7 @@ import { join, resolve } from 'path';
 import { DEV_CLIENT_ORIGIN } from './dev-client-origin';
 export const appConfig = registerAs('app', () => ({
   nodeEnv: process.env.NODE_ENV ?? 'development',
+  libraryFolders: process.env.BOOKORBIT_LIBRARY_FOLDERS === 'true',
   host: process.env.HOST?.trim() || '0.0.0.0',
   appUrl: process.env.APP_URL ?? DEV_CLIENT_ORIGIN,
   // Private-use scheme the iOS app registers with ASWebAuthenticationSession. Compiled into the
@@ -31,6 +32,10 @@ export const authConfig = registerAs('auth', () => ({
   setupBootstrapToken: process.env.SETUP_BOOTSTRAP_TOKEN ?? '',
   refreshRotationGraceMs: parsePositiveInteger(process.env.AUTH_REFRESH_ROTATION_GRACE_MS, 30_000),
   passwordLoginEnabled: !parseBooleanFlag(process.env.DISABLE_LOCAL_AUTH, false),
+  publicDemo: parseBooleanFlag(process.env.PUBLIC_DEMO, false),
+  magicLinkTurnstileSiteKey: process.env.MAGIC_LINK_TURNSTILE_SITE_KEY?.trim() || undefined,
+  magicLinkTurnstileSecretKey: process.env.MAGIC_LINK_TURNSTILE_SECRET_KEY?.trim() || undefined,
+  magicLinkTurnstileHostname: process.env.MAGIC_LINK_TURNSTILE_HOSTNAME?.trim().toLowerCase() || undefined,
 }));
 
 export const storageConfig = registerAs('storage', () => {
