@@ -50,6 +50,7 @@ const ADDITIONAL_TERMS_URL = `${PROJECT_URL}/blob/main/ADDITIONAL_TERMS.md`
             <ExternalLink :size="14" aria-hidden="true" />
           </a>
 
+          <p class="font-medium">This is a modified version of BookOrbit and is not an official BookOrbit release. Modified 21 December 2026.</p>
           <div class="space-y-1 text-foreground">
             <p>{{ t('components.legalNotices.originalDevelopment') }}</p>
             <p>{{ t('components.legalNotices.copyright') }}</p>
@@ -60,7 +61,7 @@ const ADDITIONAL_TERMS_URL = `${PROJECT_URL}/blob/main/ADDITIONAL_TERMS.md`
 
           <div class="grid gap-2 sm:grid-cols-3">
             <a
-              :href="PROJECT_URL"
+              href="/homehq-source.tar.gz"
               target="_blank"
               rel="noopener noreferrer"
               class="inline-flex items-center justify-center gap-1.5 rounded-md border border-border px-3 py-2 font-medium text-foreground outline-hidden hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"

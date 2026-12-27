@@ -40,7 +40,7 @@ export function useBookViewWindow<Id extends ViewScopeId = number>(options: {
   scopeId: Ref<Id | null>
   /** Read inside a computed, so an endpoint that also depends on the host's own state follows it. */
   listEndpoint: (id: Id) => string
-  bucketsEndpoint: (id: Id) => string
+  bucketsEndpoint: (id: Id) => string | null
   viewMode: Ref<string>
   railEnabled?: Ref<boolean>
   railViewport?: Ref<HTMLElement | null>

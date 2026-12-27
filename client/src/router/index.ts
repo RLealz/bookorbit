@@ -678,6 +678,12 @@ export const routes: RouteRecordRaw[] = [
         meta: { titleRow: true, title: () => t('titles.collections') },
       },
       {
+        path: '/library/:id/folders',
+        name: 'library-folders',
+        component: () => import('@/features/library/views/LibraryFoldersView.vue'),
+        meta: { titleRow: true, title: () => t('views.folderBrowser.folders') },
+      },
+      {
         path: '/library/:id',
         name: 'library',
         component: () => import('@/views/HomeView.vue'),
@@ -694,6 +700,12 @@ export const routes: RouteRecordRaw[] = [
         name: 'collection',
         component: () => import('@/views/CollectionView.vue'),
         meta: { titleRow: true, title: (to) => fallbackById('titles.collection', numericParam(to, 'id')) },
+      },
+      {
+        path: '/all-books',
+        name: 'all-books',
+        component: () => import('@/views/HomeView.vue'),
+        meta: { titleRow: true, title: () => t('components.sidebar.allBooks') },
       },
       {
         path: '/authors',

@@ -13526,6 +13526,7 @@
     },
     "sidebar": {
       "dashboard": "Dashboard",
+      "allBooks": "All Books",
       "authors": "Authors",
       "series": "Series",
       "genres": "Genres",
@@ -13845,9 +13846,9 @@
       "collectionsEmptyHint": "Collections group books you pick by hand."
     },
     "legalNotices": {
-      "about": "About BookOrbit",
+      "about": "About HomeHQ Library",
       "trigger": "Legal notices",
-      "title": "About BookOrbit",
+      "title": "About HomeHQ Library",
       "description": "BookOrbit attribution, licensing, and source code.",
       "poweredBy": "Powered by BookOrbit",
       "originalDevelopment": "This software contains material originally developed as BookOrbit.",
@@ -19610,6 +19611,24 @@
     }
   },
   "views": {
+    "folderBrowser": {
+      "folders": "Folders",
+      "books": "Books in this folder",
+      "all": "All books",
+      "up": "Parent folder",
+      "path": "Folder path",
+      "count": "{count, plural, one {# book} other {# books}}",
+      "waiting": "Books and folders will appear here after the library scan.",
+      "unavailable": "This folder is empty or unavailable.",
+      "retry": "Try again",
+      "home": "Library root",
+      "title": "Title A to Z",
+      "recent": "Recently added",
+      "sort": "Sort books",
+      "previous": "Previous page",
+      "next": "Next page",
+      "page": "{current} of {total}"
+    },
     "entity": {
       "book": "Book",
       "collection": "Collection",

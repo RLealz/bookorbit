@@ -151,6 +151,8 @@ function makeService(
 ) {
   const bookRepo = {
     findCardIds: vi.fn(),
+    folderScope: vi.fn(),
+    childFolders: vi.fn(),
     findCards: vi.fn(),
     countWhere: vi.fn(),
     countBooksAndWorks: vi.fn(),
@@ -497,6 +499,65 @@ describe('BookService', () => {
     mockParseFb2File.mockReset();
     mockParseMobiFile.mockReset();
     mockParsePdfFile.mockReset();
+  });
+
+  describe('indexed library folders', () => {
+    const query = { rootId: 7, segments: ['A', '100%_'], pagination: { page: 0, size: 48 } };
+    const library = { folderBrowsing: true, folders: [{ id: 7, path: '/example' }] };
+
+    it('checks access before reading a library root', async () => {
+      const { service, libraryService } = makeService();
+      libraryService.verifyAccess.mockRejectedValue(new ForbiddenException());
+      await expect(service.listFolders(makeUser(), 5, query)).rejects.toThrow(ForbiddenException);
+      expect(libraryService.findOne).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { ...library, folderBrowsing: false },
+      { ...library, folders: [{ id: 8, path: '/other' }] },
+    ])('rejects disabled and foreign roots before querying either list', async (entry) => {
+      const { service, libraryService, bookRepo } = makeService();
+      libraryService.findOne.mockResolvedValue(entry);
+      await expect(service.listFolders(makeUser(), 5, query)).rejects.toThrow(NotFoundException);
+      await expect(service.listFolderItems(makeUser(), 5, { ...query, sort: [] })).rejects.toThrow(NotFoundException);
+      expect(bookRepo.folderScope).not.toHaveBeenCalled();
+    });
+
+    it('scopes both queries to the reader and never folds direct books', async () => {
+      const { service, libraryService, bookRepo, queryBuilder } = makeService();
+      const user = makeUser({ id: 14, isSuperuser: false, contentFilters: { ...EMPTY_CONTENT_FILTER_RULES, includeTagIds: [9] } });
+      libraryService.findOne.mockResolvedValue(library);
+      queryBuilder.buildWhere.mockReturnValue('visible');
+      const scope = { direct: 'direct' };
+      bookRepo.folderScope.mockReturnValue(scope);
+      const cards = vi.spyOn(service, 'executeBooksQuery').mockResolvedValue({ items: [], total: 0, ...query.pagination });
+      const { signal } = new AbortController();
+      await runWithRequestSignal(signal, () => service.listFolders(user, 5, query));
+      await service.listFolderItems(user, 5, { ...query, sort: [] });
+      expect(queryBuilder.buildWhere).toHaveBeenCalledTimes(2);
+      expect(queryBuilder.buildWhere).toHaveBeenCalledWith(
+        undefined,
+        expect.objectContaining({
+          userId: 14,
+          accessibleLibraryIds: [5],
+          implicitLibraryId: 5,
+          contentFilters: user.contentFilters,
+        }),
+      );
+      expect(bookRepo.folderScope).toHaveBeenCalledWith('visible', 7, '/example', query.segments);
+      expect(bookRepo.childFolders).toHaveBeenCalledWith(scope, query.pagination, signal);
+      expect(cards).toHaveBeenCalledWith(
+        14,
+        'direct',
+        {
+          sort: [],
+          pagination: query.pagination,
+          collapseSeries: false,
+          collapseLinked: false,
+        },
+        { viewer: user },
+      );
+    });
   });
 
   describe('findLinkGroupMembers', () => {

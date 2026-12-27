@@ -2,37 +2,33 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
-import { BRAND_GALAXY, BRAND_WORDMARK } from '@/lib/brand-mark'
+import { Library } from '@lucide/vue'
 import BrandMark from '../BrandMark.vue'
 import BrandWordmark from '../BrandWordmark.vue'
 
 describe('BrandMark', () => {
-  it('draws both arms and the core at the asked size, hidden from assistive technology', () => {
-    const svg = mount(BrandMark, { props: { size: 28 } }).get('svg')
-
-    expect(svg.attributes()).toMatchObject({ width: '28', height: '28', 'aria-hidden': 'true' })
-    expect(svg.findAll('path').map((path) => path.attributes('d'))).toEqual([...BRAND_GALAXY.arms])
-    expect(svg.get('circle').attributes('r')).toBe(String(BRAND_GALAXY.coreRadius))
+  it('draws the library icon at the requested size, hidden from assistive technology', () => {
+    const icon = mount(BrandMark, { props: { size: 28 } }).getComponent(Library)
+    expect(icon.attributes()).toMatchObject({ width: '28', height: '28', 'aria-hidden': 'true' })
   })
 
-  it.each(['favicon.svg', 'pwa-icon-source.svg'])('matches the artwork in %s', (file) => {
-    const source = readFileSync(resolve(process.cwd(), 'public', file), 'utf8')
-    const arms = [...source.matchAll(/<path d="([^"]+)" stroke-width="([^"]+)"/g)]
-
-    expect(arms.map(([, d]) => d)).toEqual([...BRAND_GALAXY.arms])
-    expect(arms.every(([, , width]) => Number(width) === BRAND_GALAXY.armStroke)).toBe(true)
-    expect(source).toContain(`r="${BRAND_GALAXY.coreRadius}"`)
+  it('uses the same library artwork for the favicon and installable app', () => {
+    function artwork(file: string) {
+      const source = readFileSync(resolve(process.cwd(), 'public', file), 'utf8')
+      return new DOMParser().parseFromString(source, 'image/svg+xml').documentElement.innerHTML
+    }
+    const icon = artwork('favicon.svg')
+    expect(icon).toContain('<path')
+    expect(artwork('pwa-icon-source.svg')).toEqual(icon)
   })
 })
 
 describe('BrandWordmark', () => {
-  it('keeps its proportions and places the galaxy between the two halves of the name', () => {
+  it('scales the icon with the visible, accessible name of the library', () => {
     const wrapper = mount(BrandWordmark, { props: { height: 20 } })
-    const svg = wrapper.get('svg')
-    const galaxy = wrapper.getComponent(BrandMark)
-
-    expect(Number(svg.attributes('width')) / 20).toBeCloseTo(BRAND_WORDMARK.width / BRAND_WORDMARK.height, 1)
-    expect(svg.attributes('aria-hidden')).toBe('true')
-    expect(galaxy.attributes()).toMatchObject({ x: String(BRAND_WORDMARK.galaxy.x), width: String(BRAND_WORDMARK.galaxy.size) })
+    expect(wrapper.text()).toBe('HomeHQ Library')
+    expect(wrapper.attributes('aria-hidden')).toBeUndefined()
+    expect(wrapper.getComponent(BrandMark).props('size')).toBe(26)
+    expect(wrapper.get('svg').attributes('aria-hidden')).toBe('true')
   })
 })

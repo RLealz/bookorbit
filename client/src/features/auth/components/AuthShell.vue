@@ -29,7 +29,6 @@ const notices = useTemplateRef('notices')
       aria-labelledby="auth-heading"
     >
       <p class="text-foreground" :class="split ? 'mb-10' : 'mb-7'">
-        <span class="sr-only">BookOrbit</span>
         <BrandWordmark :height="split ? 34 : 30" />
       </p>
       <header :class="split ? 'mb-6' : 'mb-5'">

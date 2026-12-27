@@ -451,6 +451,21 @@ export function customSortFieldIds(sort: SortSpec[]): number[] {
   return [...ids];
 }
 
+export type LibraryFolderQuery = {
+  rootId: number;
+  segments: string[];
+  pagination: BookQuery["pagination"];
+};
+
+export type LibraryFolderItemsQuery = LibraryFolderQuery & { sort: SortSpec[] };
+
+export type LibraryFoldersPage = {
+  items: { name: string; bookCount: number }[];
+  total: number;
+  page: number;
+  size: number;
+};
+
 export type BookQuery = {
   filter?: GroupRule;
   sort: SortSpec[];

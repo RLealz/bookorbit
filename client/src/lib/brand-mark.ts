@@ -1,7 +1,6 @@
 /**
  * BookOrbit's galaxy, on a 24-unit grid: two arms around a core. It is the "O" of the wordmark, and stands alone
  * wherever the name does not fit. The arms carry a thin round-joined stroke in their own colour to soften the tips.
- * `public/favicon.svg` and `public/pwa-icon-source.svg` hold the same shapes.
  */
 export const BRAND_GALAXY = {
   arms: [
