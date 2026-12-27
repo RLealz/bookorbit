@@ -1,0 +1,103 @@
+name: HomeHQ upstream review
+
+on:
+  schedule:
+    - cron: "37 5 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: homehq-upstream-review
+  cancel-in-progress: false
+
+jobs:
+  review:
+    if: github.repository == 'RLealz/bookorbit' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    outputs:
+      head: ${{ steps.check.outputs.head }}
+      base: ${{ steps.check.outputs.base }}
+      number: ${{ steps.check.outputs.number }}
+    steps:
+      - id: check
+        name: Compare main branches and open or reuse a review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo=RLealz/bookorbit
+          base=$(gh api "repos/$repo/commits/main" --jq .sha)
+          head=$(gh api repos/bookorbit/bookorbit/commits/main --jq .sha)
+          [[ $base =~ ^[0-9a-f]{40}$ && $head =~ ^[0-9a-f]{40}$ ]]
+          ahead=$(gh api "repos/$repo/compare/$base...$head?per_page=1" --jq .ahead_by)
+          [[ $ahead =~ ^[0-9]+$ ]]
+          echo "Upstream commits to review: $ahead" >> "$GITHUB_STEP_SUMMARY"
+          if [[ $ahead == 0 ]]; then exit 0; fi
+          # A cross-fork PR tracks the original branch without giving the job push access.
+          pr=$(gh api "repos/$repo/pulls?state=open&base=main&head=bookorbit:main" \
+            --jq '[.[] | select(.head.repo.full_name=="bookorbit/bookorbit")][0].number // empty')
+          if [[ -z "$pr" ]]; then
+            pr=$(gh api -X POST "repos/$repo/pulls" -f base=main -f head=bookorbit:main \
+              -f title="Review upstream BookOrbit updates for HomeHQ" \
+              -f body="Daily upstream comparison. Review migrations, workflow changes and HomeHQ compatibility. Check the latest HomeHQ upstream review run for the exact commits before approving. Use a merge commit to preserve upstream ancestry. VPS deployment requires separate approval." \
+              --jq .number)
+          fi
+          [[ $pr =~ ^[0-9]+$ ]]
+          echo "[Review PR #$pr](https://github.com/$repo/pull/$pr) · base $base · upstream $head" >> "$GITHUB_STEP_SUMMARY"
+          printf 'number=%s\nbase=%s\nhead=%s\n' "$pr" "$base" "$head" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: review
+    if: needs.review.outputs.number != ''
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [client, server]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.review.outputs.base }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Simulate the merge locally and fail on conflicts
+        env:
+          HEAD_SHA: ${{ needs.review.outputs.head }}
+        run: |
+          git fetch --no-tags https://github.com/bookorbit/bookorbit.git "$HEAD_SHA"
+          git -c user.name=CI -c user.email=ci@localhost merge --no-ff --no-commit "$HEAD_SHA"
+          echo "Testing $GITHUB_JOB on $(git rev-parse HEAD) with $HEAD_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      - name: Install frozen dependencies, build and test
+        env:
+          PROJECT: ${{ matrix.project }}
+          HUSKY: "0"
+          ONNXRUNTIME_NODE_INSTALL: skip
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').packageManager")
+          [[ "$version" =~ ^pnpm@[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          npm install -g "$version"
+          pnpm install --frozen-lockfile
+          pnpm --filter @bookorbit/types build
+          pnpm --filter @bookorbit/plugin-api build
+          pnpm --filter "$PROJECT" type-check
+          pnpm --filter "$PROJECT" exec vitest run --maxWorkers=2
+          if [[ $PROJECT == client ]]; then
+            pnpm --filter client build-only
+          else
+            pnpm --filter server build
+          fi
